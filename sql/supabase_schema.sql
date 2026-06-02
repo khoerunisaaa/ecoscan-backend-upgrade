@@ -105,6 +105,20 @@ create index if not exists notifications_user_unread_idx
   on public.notifications (user_id, is_read)
   where is_read = false;
 
+create or replace view public.notification_feed as
+select
+  id,
+  user_id,
+  title,
+  body,
+  body as message,
+  type,
+  data,
+  is_read,
+  is_read as read,
+  created_at
+from public.notifications;
+
 create table if not exists public.weekly_challenges (
   id text primary key,
   title text not null,
@@ -135,6 +149,9 @@ create index if not exists user_challenges_user_updated_at_idx
 create index if not exists user_challenges_user_challenge_idx
   on public."UserChallenges" (user_id, challenge_id);
 
+create unique index if not exists user_challenges_user_challenge_unique_idx
+  on public."UserChallenges" (user_id, challenge_id);
+
 create table if not exists public.community_posts (
   id uuid primary key,
   user_id uuid references public.app_users(id) on delete set null,
@@ -153,6 +170,11 @@ create index if not exists community_posts_created_at_idx
 
 create index if not exists community_posts_type_idx
   on public.community_posts (type);
+
+create index if not exists community_posts_search_idx
+  on public.community_posts using gin (
+    to_tsvector('simple', coalesce(title, '') || ' ' || coalesce(body, '') || ' ' || coalesce(author, '') || ' ' || coalesce(tag, ''))
+  );
 
 create table if not exists public.community_comments (
   id uuid primary key,
@@ -189,6 +211,15 @@ create table if not exists public.eco_trivia (
   created_at timestamptz not null default now()
 );
 
+alter table public.eco_trivia
+  add column if not exists thumbnail text;
+
+alter table public.eco_trivia
+  add column if not exists alt text;
+
+create index if not exists eco_trivia_created_at_idx
+  on public.eco_trivia (created_at desc);
+
 insert into public.weekly_challenges (id, title, description, current, target, reward, ends_at)
 values (
   'weekly-plastic-10',
@@ -199,6 +230,40 @@ values (
   80,
   'Minggu ini'
 )
+on conflict (id) do nothing;
+
+insert into public.community_posts (id, author, badge, title, body, type, tag, likes)
+values
+  (
+    '6a58f05e-6815-46f4-89c3-70ad589db1f6',
+    'Nadia',
+    'Eco Mentor',
+    'Tips memilah sampah dapur',
+    'Pisahkan kulit buah dan sisa sayur sejak awal. Wadah kecil di dekat meja masak bikin kebiasaan ini lebih gampang.',
+    'post',
+    '',
+    128
+  ),
+  (
+    '65055bff-4a69-42c8-b163-cb59d1d2a900',
+    'EcoScan',
+    'Panduan',
+    'Simpan limbah B3 terpisah',
+    'Baterai, lampu, dan obat kedaluwarsa jangan dicampur dengan sampah rumah tangga.',
+    'tip',
+    'Keamanan',
+    51
+  )
+on conflict (id) do nothing;
+
+insert into public.community_comments (id, post_id, author, body)
+values
+  (
+    'b3b8e585-dbdc-41d1-9477-4c37623682fb',
+    '6a58f05e-6815-46f4-89c3-70ad589db1f6',
+    'Sari',
+    'Aku pakai wadah bekas es krim, ternyata praktis banget.'
+  )
 on conflict (id) do nothing;
 
 insert into public.eco_trivia (id, title, text, details, type)

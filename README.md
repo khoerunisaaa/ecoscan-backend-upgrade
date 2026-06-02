@@ -5,19 +5,20 @@ FastAPI backend untuk klasifikasi gambar sampah EcoScan, siap local development 
 ## Local
 
 ```bash
-cd backend
+cd ecoscan-backend
 py -3.11 -m venv .venv
 .venv\Scripts\activate
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 python -m pip install -r requirements-dev.txt
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+# atau: python server.py
 ```
 
 Jika Python lokal bukan 3.11, jalankan dengan Docker:
 
 ```bash
-cd backend
+cd ecoscan-backend
 docker build -t ecoscan-api .
 docker run --env-file .env -p 8000:8000 ecoscan-api
 ```
@@ -39,10 +40,21 @@ Endpoint utama:
 - `GET /api/v1/search?q={keyword}`
 - `GET /api/v1/history`
 - `GET /api/v1/notifications?user_id={user_id}`
+- `PATCH /api/v1/notifications/read` dengan JSON `{"user_id":"...","notification_ids":["..."]}`
+- `GET /api/v1/users/{user_id}/stats`
 - `GET /api/v1/users/{user_id}/streak` untuk streak harian user
 - `GET /api/v1/challenges/weekly?user_id={user_id}` untuk data challenge + progres user
 - `GET /api/v1/challenges/weekly/status?user_id={user_id}`
 - `POST /api/v1/challenges/weekly/progress` dengan JSON `{"user_id":"...","increment":1}` atau `{"user_id":"...","current_count":5}`
+- `GET /api/v1/community/challenge`
+- `GET /api/v1/community/posts`
+- `POST /api/v1/community/posts`
+- `POST /api/v1/community/posts/{post_id}/comments`
+- `POST /api/v1/community/posts/{post_id}/like`
+- `GET /api/v1/community/leaderboard`
+- `GET /api/v1/trivia`
+- `PUT /api/v1/users/{user_id}`
+- `PUT /api/v1/users/{user_id}/password`
 - `POST /api/v1/auth/register`
 - `POST /api/v1/auth/login`
 - `GET /health`
@@ -68,6 +80,6 @@ Jalankan `sql/supabase_schema.sql` di SQL Editor Supabase. Di Render, isi:
 
 Deploy dari `render.yaml`, atau buat Web Service manual:
 
-- Root Directory: `backend`
+- Root Directory: `ecoscan-backend`
 - Build Command: `pip install --upgrade pip && pip install -r requirements.txt`
 - Start Command: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`

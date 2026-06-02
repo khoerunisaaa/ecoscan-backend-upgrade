@@ -223,6 +223,11 @@ class WeeklyChallengeProgressUpdate(BaseModel):
     current_count: int | None = Field(default=None, ge=0, le=100_000)
 
 
+class NotificationsReadUpdate(BaseModel):
+    user_id: str = Field(min_length=1, max_length=80)
+    notification_ids: list[str] | None = None
+
+
 class ProfileUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=80)
     email: str | None = Field(default=None, min_length=5, max_length=254)
@@ -515,14 +520,17 @@ async def fetch_history(limit: int, user_id: str | None = None) -> list[dict[str
 
 
 def public_notification(row: dict[str, Any]) -> dict[str, Any]:
+    is_read = bool(row.get("is_read"))
     return {
         "id": row["id"],
         "user_id": row.get("user_id"),
         "title": row.get("title") or "",
         "body": row.get("body") or "",
+        "message": row.get("body") or "",
         "type": row.get("type") or "info",
         "data": row.get("data") or {},
-        "is_read": bool(row.get("is_read")),
+        "is_read": is_read,
+        "read": is_read,
         "created_at": row.get("created_at") or utc_now(),
     }
 
@@ -535,13 +543,7 @@ async def fetch_notifications(limit: int, user_id: str) -> list[dict[str, Any]]:
             if item.get("user_id") == user_id
         ]
         rows.sort(key=lambda item: item.get("created_at") or "", reverse=True)
-        items = [public_notification(item) for item in rows[:limit]]
-        for item in memory_notifications:
-            if item.get("user_id") == user_id:
-                item["is_read"] = True
-        for item in items:
-            item["is_read"] = True
-        return items
+        return [public_notification(item) for item in rows[:limit]]
 
     async with httpx.AsyncClient(timeout=10) as client:
         response = await client.get(
@@ -557,21 +559,40 @@ async def fetch_notifications(limit: int, user_id: str) -> list[dict[str, Any]]:
         response.raise_for_status()
         rows = response.json()
 
-        read_response = await client.patch(
-            f"{SUPABASE_URL}/rest/v1/{SUPABASE_NOTIFICATIONS_TABLE}",
-            params={
-                "user_id": f"eq.{user_id}",
-                "is_read": "eq.false",
-            },
-            json={"is_read": True},
-            headers={**supabase_headers("return=minimal"), "Content-Type": "application/json"},
-        )
-    read_response.raise_for_status()
+    return [public_notification(row) for row in rows]
 
-    items = [public_notification(row) for row in rows]
-    for item in items:
-        item["is_read"] = True
-    return items
+
+async def mark_notifications_read(user_id: str, notification_ids: list[str] | None = None) -> dict[str, Any]:
+    clean_ids = [item.strip() for item in (notification_ids or []) if item and item.strip()]
+
+    if not SUPABASE_URL or not SUPABASE_SERVICE_ROLE_KEY:
+        updated_count = 0
+        for item in memory_notifications:
+            if item.get("user_id") != user_id:
+                continue
+            if clean_ids and item.get("id") not in clean_ids:
+                continue
+            if not item.get("is_read"):
+                updated_count += 1
+            item["is_read"] = True
+        return {"updated": updated_count}
+
+    params = {
+        "user_id": f"eq.{user_id}",
+        "is_read": "eq.false",
+    }
+    if clean_ids:
+        params["id"] = f"in.({','.join(clean_ids)})"
+
+    async with httpx.AsyncClient(timeout=10) as client:
+        response = await client.patch(
+            f"{SUPABASE_URL}/rest/v1/{SUPABASE_NOTIFICATIONS_TABLE}",
+            params=params,
+            json={"is_read": True},
+            headers={**supabase_headers("return=representation"), "Content-Type": "application/json"},
+        )
+    response.raise_for_status()
+    return {"updated": len(response.json() or [])}
 
 
 def parse_iso_date(value: Any) -> date | None:
@@ -637,6 +658,16 @@ def build_streak_status(user: dict[str, Any], today: date | None = None) -> dict
         "last_activity_date": last_activity_date.isoformat() if last_activity_date else None,
         "is_active_today": last_activity_date == current_today,
         "is_expired": is_expired,
+    }
+
+
+def public_streak_response(status: dict[str, Any]) -> dict[str, Any]:
+    current_streak = int(status.get("current_streak") or status.get("streak") or 0)
+    return {
+        "streak": status,
+        "daily_streak": current_streak,
+        "days": current_streak,
+        "count": current_streak,
     }
 
 
@@ -824,6 +855,11 @@ async def search_tips_and_users(q: str, limit: int = 10) -> dict[str, Any]:
     safe_limit = min(max(limit, 1), 50)
 
     if not SUPABASE_URL or not SUPABASE_SERVICE_ROLE_KEY:
+        posts = [
+            public_post(item)
+            for item in memory_community_posts
+            if matches_keyword(item, keyword, ("title", "body", "author", "badge", "tag"))
+        ][:safe_limit]
         tips = [
             public_tip(item)
             for item in memory_tips
@@ -836,9 +872,11 @@ async def search_tips_and_users(q: str, limit: int = 10) -> dict[str, Any]:
         ][:safe_limit]
         return {
             "query": keyword,
+            "items": [*posts, *tips],
+            "posts": posts,
             "tips": tips,
             "users": users,
-            "total": len(tips) + len(users),
+            "total": len(posts) + len(tips) + len(users),
         }
 
     pattern = f"*{keyword.replace('*', ' ').strip()}*"
@@ -855,6 +893,18 @@ async def search_tips_and_users(q: str, limit: int = 10) -> dict[str, Any]:
         )
         tips_response.raise_for_status()
 
+        posts_response = await client.get(
+            f"{SUPABASE_URL}/rest/v1/{SUPABASE_COMMUNITY_POSTS_TABLE}",
+            params={
+                "select": "*",
+                "or": f"(title.ilike.{pattern},body.ilike.{pattern},author.ilike.{pattern},badge.ilike.{pattern},tag.ilike.{pattern})",
+                "order": "created_at.desc",
+                "limit": str(safe_limit),
+            },
+            headers=supabase_headers(),
+        )
+        posts_response.raise_for_status()
+
         users_response = await client.get(
             f"{SUPABASE_URL}/rest/v1/{SUPABASE_USERS_TABLE}",
             params={
@@ -867,13 +917,16 @@ async def search_tips_and_users(q: str, limit: int = 10) -> dict[str, Any]:
         )
         users_response.raise_for_status()
 
+    posts = [public_post(item) for item in posts_response.json()]
     tips = [public_tip(item) for item in tips_response.json()]
     users = [public_search_user(item) for item in users_response.json()]
     return {
         "query": keyword,
+        "items": [*posts, *tips],
+        "posts": posts,
         "tips": tips,
         "users": users,
-        "total": len(tips) + len(users),
+        "total": len(posts) + len(tips) + len(users),
     }
 
 
@@ -1146,10 +1199,36 @@ def build_user_challenge_status(row: dict[str, Any] | None = None) -> dict[str, 
     current_count = int((row or {}).get("current_count") or (row or {}).get("current") or 0)
     target_count = int((row or {}).get("target_count") or (row or {}).get("target") or 0)
     percentage = (current_count / target_count * 100) if target_count > 0 else 0
+    is_completed = target_count > 0 and current_count >= target_count
     return {
         "current_count": current_count,
         "target_count": target_count,
         "percentage": percentage,
+        "total_scan": current_count,
+        "totalScan": current_count,
+        "total_scans": current_count,
+        "scans_this_week": current_count,
+        "progress": current_count,
+        "current": current_count,
+        "target": target_count,
+        "is_completed": is_completed,
+        "isCompleted": is_completed,
+    }
+
+
+def challenge_with_status(challenge: dict[str, Any], status: dict[str, Any]) -> dict[str, Any]:
+    current_count = int(status.get("current_count") or status.get("current") or 0)
+    target_count = int(status.get("target_count") or challenge.get("target") or 1)
+    is_completed = target_count > 0 and current_count >= target_count
+    return {
+        **challenge,
+        "current": current_count,
+        "progress": current_count,
+        "current_progress": current_count,
+        "target": target_count,
+        "target_progress": target_count,
+        "is_completed": is_completed,
+        "isCompleted": is_completed,
     }
 
 
@@ -1198,7 +1277,14 @@ async def fetch_weekly_challenge_summary(user_id: str | None = None) -> dict[str
         status = await fetch_user_weekly_challenge_status(clean_user_id)
     else:
         status = build_user_challenge_status(challenge)
-    return {"challenge": challenge, "status": status}
+    user_challenge = challenge_with_status(challenge, status)
+    return {
+        "challenge": user_challenge,
+        "item": user_challenge,
+        "items": [user_challenge],
+        "challenges": [user_challenge],
+        "status": status,
+    }
 
 
 async def update_user_weekly_challenge_progress(
@@ -1420,6 +1506,7 @@ async def classify_upload(file: UploadFile, user_id: str | None = None) -> dict[
         await save_history(record)
         if clean_user_id:
             record["streak"] = await update_user_streak(clean_user_id, activity_at=record["created_at"])
+            record["weekly_challenge"] = await update_user_weekly_challenge_progress(clean_user_id, increment=1)
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"Gagal menyimpan riwayat atau streak ke Supabase: {exc}") from exc
 
@@ -1497,6 +1584,18 @@ async def notifications(user_id: str, limit: int = 50) -> dict[str, Any]:
     return {"items": items}
 
 
+@app.patch(f"{API_PREFIX}/notifications/read")
+async def notifications_read(payload: NotificationsReadUpdate) -> dict[str, Any]:
+    clean_user_id = payload.user_id.strip()
+    if not clean_user_id:
+        raise HTTPException(status_code=422, detail="user_id wajib diisi.")
+
+    try:
+        return await mark_notifications_read(clean_user_id, payload.notification_ids)
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"Gagal memperbarui notifikasi: {exc}") from exc
+
+
 @app.get(f"{API_PREFIX}/users/{{user_id}}/stats")
 async def user_stats(user_id: str) -> dict[str, Any]:
     try:
@@ -1516,7 +1615,7 @@ async def user_streak(user_id: str) -> dict[str, Any]:
         streak = await fetch_user_streak(clean_user_id)
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"Gagal mengambil streak pengguna: {exc}") from exc
-    return {"streak": streak}
+    return public_streak_response(streak)
 
 
 @app.get(f"{API_PREFIX}/community/challenge")
@@ -1525,7 +1624,9 @@ async def community_challenge() -> dict[str, Any]:
         challenge = await fetch_weekly_challenge()
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"Gagal mengambil tantangan mingguan: {exc}") from exc
-    return {"challenge": challenge}
+    status = build_user_challenge_status(challenge)
+    user_challenge = challenge_with_status(challenge, status)
+    return {"challenge": user_challenge, "item": user_challenge, "items": [user_challenge]}
 
 
 @app.get(f"{API_PREFIX}/challenges/weekly")
@@ -1565,7 +1666,14 @@ async def weekly_challenge_progress(payload: WeeklyChallengeProgressUpdate) -> d
         challenge = await fetch_weekly_challenge()
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"Gagal memperbarui progres tantangan mingguan: {exc}") from exc
-    return {"challenge": challenge, "status": status, "streak": streak}
+    user_challenge = challenge_with_status(challenge, status)
+    return {
+        "challenge": user_challenge,
+        "item": user_challenge,
+        "progress": user_challenge,
+        "status": status,
+        **public_streak_response(streak),
+    }
 
 
 @app.get(f"{API_PREFIX}/community/posts")

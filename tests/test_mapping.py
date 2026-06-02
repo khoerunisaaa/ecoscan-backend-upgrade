@@ -9,6 +9,7 @@ from app.main import (
     fetch_weekly_challenge_summary,
     fetch_notifications,
     fetch_user_weekly_challenge_status,
+    mark_notifications_read,
     map_category,
     memory_notifications,
     memory_tips,
@@ -114,7 +115,7 @@ def test_build_streak_status_marks_expired_streak_as_zero():
     assert status["is_expired"] is True
 
 
-def test_fetch_notifications_filters_sorts_and_marks_read():
+def test_fetch_notifications_filters_and_sorts_without_marking_read():
     memory_notifications.clear()
     memory_notifications.extend(
         [
@@ -154,8 +155,42 @@ def test_fetch_notifications_filters_sorts_and_marks_read():
     items = asyncio.run(fetch_notifications(10, "user-1"))
 
     assert [item["id"] for item in items] == ["newer", "older"]
-    assert all(item["is_read"] for item in items)
-    assert next(item for item in memory_notifications if item["id"] == "newer")["is_read"] is True
+    assert all(not item["is_read"] for item in items)
+    assert next(item for item in memory_notifications if item["id"] == "newer")["is_read"] is False
+    assert next(item for item in memory_notifications if item["id"] == "other-user")["is_read"] is False
+
+
+def test_mark_notifications_read_updates_selected_user_rows():
+    memory_notifications.clear()
+    memory_notifications.extend(
+        [
+            {
+                "id": "target",
+                "user_id": "user-1",
+                "title": "Target",
+                "body": "",
+                "type": "info",
+                "data": {},
+                "is_read": False,
+                "created_at": "2026-01-01T00:00:00+00:00",
+            },
+            {
+                "id": "other-user",
+                "user_id": "user-2",
+                "title": "User lain",
+                "body": "",
+                "type": "info",
+                "data": {},
+                "is_read": False,
+                "created_at": "2026-01-02T00:00:00+00:00",
+            },
+        ]
+    )
+
+    result = asyncio.run(mark_notifications_read("user-1", ["target"]))
+
+    assert result == {"updated": 1}
+    assert next(item for item in memory_notifications if item["id"] == "target")["is_read"] is True
     assert next(item for item in memory_notifications if item["id"] == "other-user")["is_read"] is False
 
 
@@ -166,6 +201,15 @@ def test_build_user_challenge_status_calculates_percentage():
         "current_count": 3,
         "target_count": 10,
         "percentage": 30.0,
+        "total_scan": 3,
+        "totalScan": 3,
+        "total_scans": 3,
+        "scans_this_week": 3,
+        "progress": 3,
+        "current": 3,
+        "target": 10,
+        "is_completed": False,
+        "isCompleted": False,
     }
 
 
@@ -202,11 +246,10 @@ def test_fetch_user_weekly_challenge_status_uses_latest_user_row():
 
     status = asyncio.run(fetch_user_weekly_challenge_status("user-1"))
 
-    assert status == {
-        "current_count": 7,
-        "target_count": 10,
-        "percentage": 70.0,
-    }
+    assert status["current_count"] == 7
+    assert status["target_count"] == 10
+    assert status["percentage"] == 70.0
+    assert status["total_scan"] == 7
 
 
 def test_fetch_weekly_challenge_summary_returns_challenge_and_status():
@@ -225,11 +268,11 @@ def test_fetch_weekly_challenge_summary_returns_challenge_and_status():
     result = asyncio.run(fetch_weekly_challenge_summary("user-1"))
 
     assert result["challenge"]["id"] == "weekly-plastic-10"
-    assert result["status"] == {
-        "current_count": 4,
-        "target_count": 10,
-        "percentage": 40.0,
-    }
+    assert result["status"]["current_count"] == 4
+    assert result["status"]["target_count"] == 10
+    assert result["status"]["percentage"] == 40.0
+    assert result["challenge"]["current"] == 4
+    assert result["items"][0]["progress"] == 4
 
 
 def test_update_user_weekly_challenge_progress_creates_and_increments_row():
@@ -238,16 +281,13 @@ def test_update_user_weekly_challenge_progress_creates_and_increments_row():
     first_status = asyncio.run(update_user_weekly_challenge_progress("user-1", increment=2))
     second_status = asyncio.run(update_user_weekly_challenge_progress("user-1", increment=20))
 
-    assert first_status == {
-        "current_count": 2,
-        "target_count": 10,
-        "percentage": 20.0,
-    }
-    assert second_status == {
-        "current_count": 10,
-        "target_count": 10,
-        "percentage": 100.0,
-    }
+    assert first_status["current_count"] == 2
+    assert first_status["target_count"] == 10
+    assert first_status["percentage"] == 20.0
+    assert second_status["current_count"] == 10
+    assert second_status["target_count"] == 10
+    assert second_status["percentage"] == 100.0
+    assert second_status["isCompleted"] is True
     assert len(memory_user_challenges) == 1
 
 
